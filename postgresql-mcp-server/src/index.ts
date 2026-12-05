@@ -98,6 +98,29 @@ app.use(createOAuthRouter({
 // Store transports by session ID
 const transports: { [sessionId: string]: StreamableHTTPServerTransport } = {};
 
+/**
+ * Reject a request that carries an Mcp-Session-Id this server does not know
+ * (expired, terminated, or lost on restart). The MCP Streamable HTTP spec
+ * requires HTTP 404 here so the client starts a new session with a fresh
+ * InitializeRequest; a 400 makes clients give up instead.
+ * Returns true when the response has been sent.
+ */
+function rejectUnknownSession(sessionId: string | undefined, res: express.Response): boolean {
+  if (sessionId && !transports[sessionId]) {
+    debugLog(`❌ Unknown or expired session ID: ${sessionId} - responding 404 so the client re-initializes`);
+    res.status(404).json({
+      jsonrpc: '2.0',
+      error: {
+        code: -32001,
+        message: 'Session not found',
+      },
+      id: null,
+    });
+    return true;
+  }
+  return false;
+}
+
 // Authentication tracking
 let authAttempts = 0;
 let authSuccesses = 0;
@@ -132,7 +155,7 @@ async function initializeApp(): Promise<void> {
 function createMCPServer(): McpServer {
   const server = new McpServer({
     name: 'PostgreSQL MCP Server for Home Assistant',
-    version: '1.7.1',
+    version: '1.7.2',
   });
 
   // Create configuration object for database tools
@@ -227,7 +250,7 @@ app.get('/health', (req, res) => {
     status: 'healthy',
     timestamp: new Date().toISOString(),
     database: dbInitialized ? 'connected' : 'disconnected',
-    version: '1.7.1',
+    version: '1.7.2',
     sdk_compliant: true,
     auth_stats: {
       total_attempts: authAttempts,
@@ -300,6 +323,10 @@ app.post('/mcp', async (req, res) => {
     console.log(`🔍 Existing Sessions: ${Object.keys(transports).length}`);
   }
 
+  if (rejectUnknownSession(sessionId, res)) {
+    return;
+  }
+
   if (sessionId && transports[sessionId]) {
     // Reuse existing transport
     transport = transports[sessionId];
@@ -354,24 +381,30 @@ app.post('/mcp', async (req, res) => {
 // Handle GET requests for server-to-client notifications via SSE
 app.get('/mcp', async (req, res) => {
   const sessionId = req.headers['mcp-session-id'] as string | undefined;
-  if (!sessionId || !transports[sessionId]) {
-    res.status(400).send('Invalid or missing session ID');
+  if (rejectUnknownSession(sessionId, res)) {
     return;
   }
-  
-  const transport = transports[sessionId];
+  const transport = sessionId ? transports[sessionId] : undefined;
+  if (!transport) {
+    res.status(400).send('Missing session ID');
+    return;
+  }
+
   await transport.handleRequest(req, res);
 });
 
 // Handle DELETE requests for session termination
 app.delete('/mcp', async (req, res) => {
   const sessionId = req.headers['mcp-session-id'] as string | undefined;
-  if (!sessionId || !transports[sessionId]) {
-    res.status(400).send('Invalid or missing session ID');
+  if (rejectUnknownSession(sessionId, res)) {
     return;
   }
-  
-  const transport = transports[sessionId];
+  const transport = sessionId ? transports[sessionId] : undefined;
+  if (!transport) {
+    res.status(400).send('Missing session ID');
+    return;
+  }
+
   await transport.handleRequest(req, res);
 });
 
