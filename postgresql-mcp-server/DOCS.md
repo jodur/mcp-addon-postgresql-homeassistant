@@ -38,7 +38,7 @@ After starting the add-on, the MCP server will be available at:
 
 ### Authentication
 
-Two authentication methods are supported, and both issue/validate genuine Home Assistant access tokens:
+Two authentication methods are supported, and both issue/validate genuine Home Assistant access tokens. Only tokens of Home Assistant **administrators** are accepted; other users get HTTP 403.
 
 **1. Bearer token (Claude Desktop/Code, curl, SuperGateway, etc.)**
 
@@ -82,7 +82,7 @@ The user logs into Home Assistant in the browser as normal; no separate credenti
 
 ### Authentication failures
 1. Verify Home Assistant token is valid
-2. Check token has necessary permissions
+2. Check the token belongs to a Home Assistant administrator (HTTP 403 otherwise)
 3. Ensure Home Assistant API is accessible
 4. For OAuth login issues, check that `public_url`/`ha_public_url` are correct (or blank to auto-detect) and that your client's redirect URI is trusted via `allowed_redirect_uris`
 

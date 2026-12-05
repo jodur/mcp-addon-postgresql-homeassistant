@@ -1,5 +1,11 @@
 # Changelog - PostgreSQL MCP Server Add-on
 
+## [1.7.3] - 2026-12-05
+
+### Security
+- Only Home Assistant **administrators** can use the server. A token was accepted when it was valid for *any* Home Assistant user, and every user was treated as administrator. The server now asks Home Assistant who the token belongs to (WebSocket `auth/current_user`) and answers HTTP 403 to users who are not administrators. Answers are cached for one minute per token.
+- `queryDatabase` is read-only in PostgreSQL itself. Its only protection was a check on the first word of the query, so writes hidden in for example `WITH ... UPDATE` or a function call went through. The query now runs as a single statement in a `READ ONLY` transaction that is always rolled back, so PostgreSQL refuses any write. `COPY` is refused by this tool.
+
 ## [1.7.2] - 2026-12-05
 
 ### Fixed
