@@ -112,6 +112,48 @@ export async function executeQuery(
 }
 
 /**
+ * Execute a query that must not change anything.
+ *
+ * PostgreSQL itself enforces this: the statement runs inside a READ ONLY
+ * transaction that is always rolled back. A snapshot is taken first, so the
+ * statement cannot switch the transaction to read-write, and the extended
+ * query protocol accepts exactly one statement, so a `COMMIT; ...` cannot end
+ * the read-only transaction either.
+ */
+export async function executeReadOnlyQuery(
+  sql: string
+): Promise<{ rows: any[]; rowCount: number; executionTime: number }> {
+  const startTime = Date.now();
+
+  try {
+    const result = await withDatabase(async (client) => {
+      await client.query('BEGIN TRANSACTION READ ONLY');
+      try {
+        await client.query('SELECT 1');
+        // queryMode is supported by pg >= 8.12 but missing from @types/pg
+        return await client.query({ text: sql, queryMode: 'extended' } as any);
+      } finally {
+        await client.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+
+    return {
+      rows: result.rows,
+      rowCount: result.rowCount || 0,
+      executionTime: Date.now() - startTime
+    };
+  } catch (error) {
+    console.error('Database query error:', {
+      sql: sql.substring(0, 200),
+      error: error,
+      executionTime: Date.now() - startTime
+    });
+
+    throw new Error(formatDatabaseError(error));
+  }
+}
+
+/**
  * Close database connection pool
  */
 export async function closeDatabase(): Promise<void> {

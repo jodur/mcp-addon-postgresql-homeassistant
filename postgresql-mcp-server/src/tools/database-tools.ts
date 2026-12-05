@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { 
   executeQuery, 
+  executeReadOnlyQuery,
   getTableInfo, 
   getForeignKeys, 
   getIndexes 
@@ -167,8 +168,20 @@ export function registerDatabaseTools(server: McpServer, config: McpConfig): voi
           };
         }
 
-        // Execute query
-        const result = await executeQuery(sql);
+        // COPY can read and write server files or run programs, which a
+        // read-only transaction does not stop.
+        if (/^\s*copy/i.test(sql)) {
+          return {
+            content: [{
+              type: 'text',
+              text: 'COPY is not allowed with this tool.',
+              isError: true
+            }]
+          };
+        }
+
+        // Execute query in a read-only transaction: PostgreSQL refuses any write
+        const result = await executeReadOnlyQuery(sql);
         
         return {
           content: [{
