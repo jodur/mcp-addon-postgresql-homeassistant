@@ -1,5 +1,10 @@
 # Changelog - PostgreSQL MCP Server Add-on
 
+## [1.7.4] - 2026-12-05
+
+### Fixed
+- `queryDatabase` did not refuse `COPY` as 1.7.3 intended: the check contained a stray control character and never matched.
+
 ## [1.7.3] - 2026-12-05
 
 ### Security

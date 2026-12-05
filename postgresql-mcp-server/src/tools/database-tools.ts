@@ -6,6 +6,7 @@ import {
   McpConfig,
   validateSqlQuery,
   isWriteOperation,
+  isCopyStatement,
   formatDatabaseError
 } from '../types';
 import { 
@@ -170,7 +171,7 @@ export function registerDatabaseTools(server: McpServer, config: McpConfig): voi
 
         // COPY can read and write server files or run programs, which a
         // read-only transaction does not stop.
-        if (/^\s*copy/i.test(sql)) {
+        if (isCopyStatement(sql)) {
           return {
             content: [{
               type: 'text',
