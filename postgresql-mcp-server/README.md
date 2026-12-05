@@ -65,11 +65,17 @@ The addon provides MCP tools for database operations:
 
 ### Authentication
 
-Include your Home Assistant long-lived access token in requests:
+**Only Home Assistant administrators can use this server**; other Home Assistant users get HTTP 403.
 
-```
-Authorization: Bearer YOUR_HOME_ASSISTANT_TOKEN
-```
+Two methods are supported:
+
+1. **Bearer token** (Claude Desktop/Code, curl, SuperGateway): a long-lived access token of an administrator:
+
+   ```
+   Authorization: Bearer YOUR_HOME_ASSISTANT_TOKEN
+   ```
+
+2. **OAuth 2.1** (claude.ai custom connectors): log in with your Home Assistant account in the browser. The client only receives tokens of this server, never a Home Assistant token. See the Documentation tab.
 
 ### External Access
 
@@ -84,7 +90,8 @@ curl -X POST https://your-domain.your-tunnel.com/mcp \
 
 ## Security
 
-- All requests require valid Home Assistant authentication
+- All requests require authentication as a Home Assistant administrator
+- `queryDatabase` runs in a read-only transaction: PostgreSQL refuses any write
 - SQL query validation prevents dangerous operations
 - Write operations controlled by addon configuration
 - Database connection pooling with configurable limits
@@ -93,7 +100,7 @@ curl -X POST https://your-domain.your-tunnel.com/mcp \
 
 - **ha_base_url**: Use `http://homeassistant:8123` for internal network communication (recommended)
 - **External access**: For external access via Cloudflare tunnel, use your tunnel domain
-- **Authentication**: Only Home Assistant long-lived access tokens are supported
+- **Authentication**: Long-lived access tokens or OAuth login, both of a Home Assistant administrator
 - **Database URL**: Must be a valid PostgreSQL connection string
 
 ## Troubleshooting
@@ -102,8 +109,9 @@ curl -X POST https://your-domain.your-tunnel.com/mcp \
 
 If authentication fails:
 1. Verify your Home Assistant token is valid
-2. Check that `ha_base_url` is set to `http://homeassistant:8123`
-3. Ensure the addon can reach Home Assistant's API
+2. Check that the token or login belongs to a Home Assistant administrator (HTTP 403 otherwise)
+3. Check that `ha_base_url` is set to `http://homeassistant:8123`
+4. Ensure the addon can reach Home Assistant's API
 
 ### Database Connection Issues
 
@@ -114,6 +122,6 @@ If database connection fails:
 
 ## Version
 
-Current version: 1.4.10
+See the Changelog tab for the current version and its changes.
 
 For detailed documentation, see the [repository README](https://github.com/jodur/mcp-addon-postgresql-homeassistant).
