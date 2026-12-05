@@ -94,7 +94,7 @@ Lists all tables in the database with schema information.
 ```
 
 #### 2. `queryDatabase`
-Execute read-only SQL queries.
+Execute read-only SQL queries. Each query runs as a single statement in a `READ ONLY` transaction that is always rolled back, so PostgreSQL itself refuses any write; `COPY` is refused.
 
 ```json
 {
@@ -125,9 +125,11 @@ Execute write operations (INSERT, UPDATE, DELETE, DDL). Only available when `ena
 
 ### Authentication
 
+> **Only Home Assistant administrators can use this server.** It connects to the database with the rights of the configured database user, so a token or login of any other Home Assistant user is refused with HTTP 403. Use an administrator account for the long-lived token or the OAuth login.
+
 The server supports two authentication methods:
 
-**1. Bearer token (default, unchanged)** — include your Home Assistant long-lived access token in the Authorization header:
+**1. Bearer token (default, unchanged)** — include a long-lived access token of a Home Assistant administrator in the Authorization header:
 
 ```
 Authorization: Bearer YOUR_HOME_ASSISTANT_TOKEN
@@ -135,12 +137,12 @@ Authorization: Bearer YOUR_HOME_ASSISTANT_TOKEN
 
 This works with Claude Desktop/Code, curl, SuperGateway, and any client that lets you set a custom header.
 
-**2. OAuth 2.1 (for clients that require it, e.g. claude.ai web/mobile custom connectors)** — the addon proxies Home Assistant's own OAuth2 authorization-code flow, so no separate login system or client registration is needed on your end. To enable it:
+**2. OAuth 2.1 (for clients that require it, e.g. claude.ai web/mobile custom connectors)** — the user logs in with Home Assistant's own OAuth2 login, so no separate login system or client registration is needed on your end. The client never receives a Home Assistant token: it gets tokens that are only valid for this server (access tokens last 30 minutes). The Home Assistant login stays inside the addon, and at every refresh the addon checks with Home Assistant that the login still stands and the user is still an administrator. To end a client's access, delete this addon's refresh token on your Home Assistant profile page (Security tab). To enable it:
 
 - Add `public_url`, `ha_public_url`, and `allowed_redirect_uris` in the addon's Configuration (all optional; auto-detected if left blank)
 - The addon requires `homeassistant_api: true` to obtain a Supervisor-injected token used only to auto-detect Home Assistant's external URL
 - The addon must be reachable at a public HTTPS URL (e.g. via a Cloudflare Tunnel) for the browser-based login redirect and for claude.ai's callback
-- Supports Dynamic Client Registration (RFC 7591), PKCE (mandatory), and refresh tokens — no manual client ID/secret setup required in claude.ai
+- Supports Dynamic Client Registration (RFC 7591), PKCE (mandatory), rotating refresh tokens and token revocation (RFC 7009) — no manual client ID/secret setup required in claude.ai
 - See [Claude.ai Custom Connector](#claudeai-custom-connector-oauth) below for setup steps
 
 ### MCP Client Configuration
@@ -303,11 +305,11 @@ The server includes basic SQL query validation designed for LLM-generated querie
 
 ### Access Control
 
-- **Authentication**: All requests require valid Home Assistant tokens (bearer token or OAuth-issued, see [Authentication](#authentication))
+- **Authentication**: All requests require a long-lived token of a Home Assistant administrator or a token this server issued after an OAuth login (see [Authentication](#authentication)); other Home Assistant users get HTTP 403
 - **Write Operations**: Controlled by the `enable_write_operations` addon setting
 - **Audit Logging**: All database operations are logged with request context
 - **Connection Limits**: Configurable connection pooling
-- **Rate Limiting**: The OAuth endpoints (`/register`, `/authorize`, `/token`) are rate-limited per-IP to prevent abuse of these unauthenticated-by-design endpoints
+- **Rate Limiting**: The OAuth endpoints (`/register`, `/authorize`, `/token`, `/revoke`) are rate-limited per-IP to prevent abuse of these unauthenticated-by-design endpoints
 - **Scoped CORS**: `/token` and `/register` restrict cross-origin responses to trusted origins (claude.ai, localhost loopback, configured `allowed_redirect_uris`) rather than the open policy used by the `/mcp` endpoint
 
 ### Security Model & Trust Assumptions
