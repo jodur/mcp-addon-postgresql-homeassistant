@@ -1,5 +1,10 @@
 # Changelog - PostgreSQL MCP Server Add-on
 
+## [1.7.2] - 2026-12-05
+
+### Fixed
+- Requests with an unknown or expired `Mcp-Session-Id` (for example after an add-on restart) now get HTTP 404 instead of 400, as the MCP Streamable HTTP spec requires. Clients such as the claude.ai connector then start a new session by themselves instead of failing with "No valid session ID provided" until the connector is reconnected. Applies to POST, GET and DELETE on `/mcp`.
+
 ## [1.7.1] - 2026-10-23
 
 ### Security
