@@ -3,6 +3,18 @@ import { rateLimit } from 'express-rate-limit';
 import { randomBytes, createHash, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { lookupHomeAssistantUser, type UserLookup } from './home-assistant-auth';
+import {
+  createGrant,
+  deleteGrant,
+  findGrantByRefreshToken,
+  rotateGrant,
+  sweepTokens,
+  useGrantsFile,
+  verifyAccessToken,
+  type Grant,
+  type IssuedTokens,
+} from './grant-store';
 
 /**
  * OAuth 2.1 wrapper around Home Assistant's own OAuth authorization server.
@@ -16,17 +28,18 @@ import { dirname } from 'node:path';
  *   claude.ai --(1) authorize--> THIS SERVER --(2) redirect--> HA /auth/authorize
  *   user logs into HA in the browser as normal
  *   HA --(3) redirect w/ code--> THIS SERVER /callback
- *   THIS SERVER --(4) exchange code--> HA /auth/token --> real HA access_token
+ *   THIS SERVER --(4) exchange code--> HA /auth/token --> HA tokens, and
+ *                     checks the user is a Home Assistant administrator
  *   THIS SERVER --(5) redirect w/ our own code--> claude.ai
- *   claude.ai --(6) POST /token--> THIS SERVER --> returns the real HA access_token
+ *   claude.ai --(6) POST /token--> THIS SERVER --> returns tokens of THIS server
  *
- * Because step 6 hands back a genuine Home Assistant access token, the
- * existing authenticateToken middleware (src/auth/home-assistant-auth.ts)
- * needs zero changes — it already validates any bearer token against
- * GET /api/config.
+ * The client never receives a Home Assistant token (the MCP authorization
+ * spec forbids passing tokens through): it gets tokens that are only valid
+ * here (src/auth/grant-store.ts). The Home Assistant refresh token stays on
+ * this server and is used at every refresh to check with Home Assistant
+ * that the login was not revoked and the user is still an administrator.
  *
- * State is kept in memory only. This is fine for a single-tenant local addon;
- * entries are short-lived and pruned on use / expiry.
+ * Login flows and codes are kept in memory; grants are persisted.
  */
 
 interface PendingAuthorization {
@@ -47,9 +60,11 @@ interface PendingAuthorization {
 }
 
 interface IssuedCode {
-  haAccessToken: string;
-  haRefreshToken?: string;
-  haExpiresIn: number;
+  clientId: string;
+  userId: string;
+  userName: string;
+  haRefreshToken: string;
+  haClientId: string;
   codeChallenge: string;
   codeChallengeMethod?: string;
   createdAt: number;
@@ -289,6 +304,10 @@ export function createOAuthRouter(options: {
   strictRedirectUris?: boolean;
   /** File used to persist registered clients across restarts (optional) */
   clientsFile?: string;
+  /** File used to persist login grants across restarts (optional) */
+  grantsFile?: string;
+  /** Who a Home Assistant access token belongs to (tests replace it). */
+  lookupUser?: UserLookup;
 }): Router {
   const {
     publicUrlOverride = '',
@@ -297,9 +316,35 @@ export function createOAuthRouter(options: {
     allowedRedirectUris = [],
     strictRedirectUris = false,
     clientsFile,
+    grantsFile,
   } = options;
+  const lookupUser: UserLookup = options.lookupUser ?? ((token) => lookupHomeAssistantUser(token, haBaseUrl));
   const router = Router();
   if (clientsFile) loadClients(clientsFile);
+  useGrantsFile(grantsFile);
+
+  /** Best effort: tell Home Assistant a refresh token is no longer used. */
+  const revokeHaRefreshToken = async (token: string): Promise<void> => {
+    try {
+      await fetch(`${haBaseUrl}/auth/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token }),
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch (error) {
+      console.error('Could not revoke a Home Assistant refresh token:', error instanceof Error ? error.message : error);
+    }
+  };
+  const dropGrants = (dropped: Array<Grant | IssuedCode | null>) => {
+    for (const g of dropped) if (g) void revokeHaRefreshToken(g.haRefreshToken);
+  };
+  const tokenResponse = (tokens: IssuedTokens) => ({
+    access_token: tokens.accessToken,
+    token_type: 'Bearer',
+    expires_in: tokens.expiresIn,
+    refresh_token: tokens.refreshToken,
+  });
   const restrictCors = (req: Request, res: Response) => {
     if (strictRedirectUris) applyRestrictedCors(req, res, allowedRedirectUris);
   };
@@ -316,7 +361,14 @@ export function createOAuthRouter(options: {
   // hits /authorize, so a quiet server could accumulate them indefinitely.
   const sweepInterval = setInterval(() => {
     pruneExpired(pendingAuthorizations, PENDING_TTL_MS);
-    pruneExpired(issuedCodes, CODE_TTL_MS);
+    const now = Date.now();
+    for (const [code, issued] of issuedCodes) {
+      if (now - issued.createdAt > CODE_TTL_MS) {
+        issuedCodes.delete(code);
+        dropGrants([issued]); // never redeemed: its Home Assistant login is not needed
+      }
+    }
+    dropGrants(sweepTokens());
   }, 60 * 1000);
   sweepInterval.unref(); // don't keep the process alive just for this timer
 
@@ -340,6 +392,8 @@ export function createOAuthRouter(options: {
       grant_types_supported: ['authorization_code', 'refresh_token'],
       code_challenge_methods_supported: ['S256', 'plain'],
       token_endpoint_auth_methods_supported: ['none'],
+      revocation_endpoint: `${publicUrl}/revoke`,
+      revocation_endpoint_auth_methods_supported: ['none'],
     });
   });
 
@@ -550,12 +604,29 @@ export function createOAuthRouter(options: {
         expires_in: number;
       };
 
-      pruneExpired(issuedCodes, CODE_TTL_MS);
+      if (!haTokens.refresh_token) {
+        res.status(502).send('Home Assistant did not return a refresh token.');
+        return;
+      }
+
+      // Only administrators: the server connects to the database with full rights.
+      const user = await lookupUser(haTokens.access_token);
+      if (!user || !user.isAdmin) {
+        void revokeHaRefreshToken(haTokens.refresh_token);
+        if (user) console.log(`⛔ OAuth login refused: Home Assistant user "${user.name}" (${user.id}) is not an administrator`);
+        res.status(user ? 403 : 502).send(user
+          ? 'Only Home Assistant administrators may use this server.'
+          : 'Home Assistant did not accept its own token.');
+        return;
+      }
+
       const ourCode = base64url(randomBytes(32));
       issuedCodes.set(ourCode, {
-        haAccessToken: haTokens.access_token,
+        clientId: pending.clientId,
+        userId: user.id,
+        userName: user.name,
         haRefreshToken: haTokens.refresh_token,
-        haExpiresIn: haTokens.expires_in,
+        haClientId: pending.ourHaClientId,
         codeChallenge: pending.codeChallenge,
         codeChallengeMethod: pending.codeChallengeMethod,
         createdAt: Date.now(),
@@ -601,16 +672,21 @@ export function createOAuthRouter(options: {
       // rather than only "if present", so a missing verifier always fails
       // closed instead of silently skipping the check.
       if (!codeVerifier || !verifyPkce(codeVerifier, issued.codeChallenge, issued.codeChallengeMethod || 'S256')) {
+        dropGrants([issued]);
         res.status(400).json({ error: 'invalid_grant', error_description: 'PKCE verification failed' });
         return;
       }
 
-      res.json({
-        access_token: issued.haAccessToken,
-        token_type: 'Bearer',
-        expires_in: issued.haExpiresIn,
-        refresh_token: issued.haRefreshToken,
+      const { tokens, evicted } = createGrant({
+        clientId: issued.clientId,
+        userId: issued.userId,
+        userName: issued.userName,
+        haRefreshToken: issued.haRefreshToken,
+        haClientId: issued.haClientId,
       });
+      dropGrants(evicted);
+      res.set('Cache-Control', 'no-store');
+      res.json(tokenResponse(tokens));
       return;
     }
 
@@ -622,47 +698,74 @@ export function createOAuthRouter(options: {
         return;
       }
 
-      let publicUrl: string;
-      try {
-        publicUrl = derivePublicUrl(req, publicUrlOverride);
-      } catch (error) {
-        res.status(500).json({ error: 'server_error', error_description: String(error instanceof Error ? error.message : error) });
+      const grant = findGrantByRefreshToken(refreshToken);
+      if (!grant) {
+        res.status(400).json({ error: 'invalid_grant', error_description: 'Unknown or expired refresh token; sign in again' });
         return;
       }
 
+      // Ask Home Assistant whether the login still stands and who it is.
+      let haResponse: globalThis.Response;
       try {
-        const tokenResponse = await fetch(`${haBaseUrl}/auth/token`, {
+        haResponse = await fetch(`${haBaseUrl}/auth/token`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({
             grant_type: 'refresh_token',
-            refresh_token: refreshToken,
-            client_id: `${publicUrl}/`,
+            refresh_token: grant.haRefreshToken,
+            client_id: grant.haClientId,
           }),
           signal: AbortSignal.timeout(10000),
         });
-
-        if (!tokenResponse.ok) {
-          res.status(400).json({ error: 'invalid_grant', error_description: 'Home Assistant rejected the refresh token' });
-          return;
-        }
-
-        const haTokens = await tokenResponse.json() as { access_token: string; expires_in: number };
-
-        res.json({
-          access_token: haTokens.access_token,
-          token_type: 'Bearer',
-          expires_in: haTokens.expires_in,
-          refresh_token: refreshToken, // HA refresh tokens are long-lived / reusable
-        });
       } catch (error) {
         console.error('OAuth refresh error:', error);
-        res.status(500).json({ error: 'server_error' });
+        res.status(503).json({ error: 'temporarily_unavailable', error_description: 'Home Assistant could not be reached' });
+        return;
+      }
+
+      if (haResponse.status === 400 || haResponse.status === 401 || haResponse.status === 403) {
+        // Revoked in Home Assistant (e.g. on the user's profile page) or expired.
+        deleteGrant(grant.id);
+        res.status(400).json({ error: 'invalid_grant', error_description: 'Home Assistant no longer accepts this login; sign in again' });
+        return;
+      }
+      if (!haResponse.ok) {
+        res.status(503).json({ error: 'temporarily_unavailable', error_description: `Home Assistant answered HTTP ${haResponse.status}` });
+        return;
+      }
+
+      try {
+        const haTokens = await haResponse.json() as { access_token: string };
+        const user = await lookupUser(haTokens.access_token);
+        if (!user || !user.isAdmin || user.id !== grant.userId) {
+          dropGrants([deleteGrant(grant.id)]);
+          res.status(400).json({ error: 'invalid_grant', error_description: 'Only Home Assistant administrators may use this server' });
+          return;
+        }
+        res.set('Cache-Control', 'no-store');
+        res.json(tokenResponse(rotateGrant(grant, { userName: user.name })));
+      } catch (error) {
+        console.error('OAuth refresh error:', error);
+        res.status(503).json({ error: 'temporarily_unavailable', error_description: 'Could not verify the user with Home Assistant' });
       }
       return;
     }
 
     res.status(400).json({ error: 'unsupported_grant_type' });
+  });
+
+  // --- Token revocation (RFC 7009): ends the whole login of a token ---
+
+  router.post('/revoke', tokenLimiter, (req: Request, res: Response) => {
+    restrictCors(req, res);
+    const { token } = req.body as Record<string, string | undefined>;
+    if (!token) {
+      res.status(400).json({ error: 'invalid_request', error_description: 'token is required' });
+      return;
+    }
+    const grantId = verifyAccessToken(token)?.grantId ?? findGrantByRefreshToken(token)?.id;
+    if (grantId) dropGrants([deleteGrant(grantId)]);
+    res.status(200).end(); // RFC 7009 2.2: also for unknown tokens
   });
 
   return router;

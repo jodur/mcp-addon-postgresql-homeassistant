@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-05
+
+### Security
+- OAuth clients (such as claude.ai) no longer receive Home Assistant tokens. Until now `/token` handed out the real Home Assistant access and refresh token, which work against the whole Home Assistant API, and the MCP specification forbids passing tokens through. The server now issues its own tokens, valid only for this server (access tokens 30 minutes, refresh tokens rotated at every use). The Home Assistant refresh token from the login stays inside the app (`/data/oauth-grants.json`).
+- At every refresh the server asks Home Assistant whether the login still stands and whether the user is still an administrator. Deleting the login on your Home Assistant profile page, or taking away administrator rights, ends access within 30 minutes.
+- A user who is not an administrator can no longer complete the OAuth login; their Home Assistant login is revoked straight away.
+- New `/revoke` endpoint (RFC 7009): ends a login and revokes its Home Assistant refresh token.
+
+### Upgrade note
+- Existing OAuth connectors (claude.ai) must be connected again once: their old Home Assistant refresh token is no longer accepted. Afterwards, delete the old refresh token of this app on your Home Assistant profile page (Security tab). Long-lived access tokens (Claude Desktop/Code with a bearer header) keep working unchanged.
+
 ## [1.7.4] - 2026-12-05
 
 ### Fixed

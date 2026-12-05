@@ -38,7 +38,7 @@ After starting the add-on, the MCP server will be available at:
 
 ### Authentication
 
-Two authentication methods are supported, and both issue/validate genuine Home Assistant access tokens. Only tokens of Home Assistant **administrators** are accepted; other users get HTTP 403.
+Two authentication methods are supported. Only Home Assistant **administrators** get access; other users get HTTP 403.
 
 **1. Bearer token (Claude Desktop/Code, curl, SuperGateway, etc.)**
 
@@ -50,15 +50,16 @@ Authorization: Bearer your_home_assistant_token
 
 **2. OAuth 2.1 (claude.ai custom connectors)**
 
-For clients that only support OAuth login (no static bearer header), the addon exposes a discovery/authorization flow that proxies Home Assistant's own OAuth2 authorization-code flow:
+For clients that only support OAuth login (no static bearer header), the addon exposes a discovery/authorization flow on top of Home Assistant's own OAuth2 login:
 
 - `GET /.well-known/oauth-authorization-server` / `GET /.well-known/oauth-protected-resource` - discovery metadata
 - `POST /register` - dynamic client registration (RFC 7591)
 - `GET /authorize` - redirects to Home Assistant's login page
 - `GET /callback` - receives the Home Assistant login result
-- `POST /token` - exchanges the authorization code for a real Home Assistant access token
+- `POST /token` - exchanges the authorization code (or a refresh token) for tokens of this server
+- `POST /revoke` - ends a login (RFC 7009)
 
-The user logs into Home Assistant in the browser as normal; no separate credentials are created by this addon.
+The user logs into Home Assistant in the browser as normal. The client never receives a Home Assistant token: it gets tokens that are only valid for this server (access tokens last 30 minutes). The Home Assistant login stays inside the addon, and at every refresh the addon checks with Home Assistant that the login still stands and the user is still an administrator. To end a client's access, delete this addon's refresh token on your Home Assistant profile page (Security tab); the client loses access within 30 minutes.
 
 ### Available Tools
 

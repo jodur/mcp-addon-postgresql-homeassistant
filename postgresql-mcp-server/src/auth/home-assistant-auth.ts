@@ -2,6 +2,11 @@ import { Request, Response, NextFunction } from 'express';
 import { UserContext } from '../types';
 import { createHash } from 'node:crypto';
 import { derivePublicUrl } from './oauth-provider';
+import { isOurToken, verifyAccessToken, type TokenOwner } from './grant-store';
+
+function ownerAsUser(owner: TokenOwner | null): HomeAssistantUser | null {
+  return owner ? { id: owner.userId, name: owner.userName, isAdmin: true } : null;
+}
 
 // Extend Express Request to include service context
 declare global {
@@ -115,7 +120,12 @@ export async function authenticateToken(
       return;
     }
 
-    const haUser = await cachedUserLookup(token);
+    // A token this server issued through OAuth: checked here, never sent to
+    // Home Assistant. Its user was an administrator at login and is checked
+    // again at every refresh.
+    const haUser: HomeAssistantUser | null = isOurToken(token)
+      ? ownerAsUser(verifyAccessToken(token))
+      : await cachedUserLookup(token);
 
     if (!haUser) {
       if (isDebugMode) {

@@ -93,6 +93,7 @@ app.use(createOAuthRouter({
   allowedRedirectUris: OAUTH_ALLOWED_REDIRECT_URIS,
   strictRedirectUris: process.env.OAUTH_STRICT_REDIRECT_URIS === 'true',
   clientsFile: process.env.OAUTH_CLIENTS_FILE || '/data/oauth-clients.json',
+  grantsFile: process.env.OAUTH_GRANTS_FILE || '/data/oauth-grants.json',
 }));
 
 // Store transports by session ID
@@ -155,7 +156,7 @@ async function initializeApp(): Promise<void> {
 function createMCPServer(): McpServer {
   const server = new McpServer({
     name: 'PostgreSQL MCP Server for Home Assistant',
-    version: '1.7.4',
+    version: '1.8.0',
   });
 
   // Create configuration object for database tools
@@ -250,7 +251,7 @@ app.get('/health', (req, res) => {
     status: 'healthy',
     timestamp: new Date().toISOString(),
     database: dbInitialized ? 'connected' : 'disconnected',
-    version: '1.7.4',
+    version: '1.8.0',
     sdk_compliant: true,
     auth_stats: {
       total_attempts: authAttempts,
