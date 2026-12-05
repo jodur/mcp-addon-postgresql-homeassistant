@@ -153,6 +153,11 @@ export function isWriteOperation(sql: string): boolean {
   return writeKeywords.some(keyword => trimmedSql.startsWith(keyword));
 }
 
+/** COPY reads and writes server files or runs programs: not for the read-only tool. */
+export function isCopyStatement(sql: string): boolean {
+  return /^\s*copy\b/i.test(sql);
+}
+
 export function formatDatabaseError(error: any): string {
   if (error.code) {
     switch (error.code) {
